@@ -173,8 +173,65 @@ let undoStack=[],redoStack=[];
 function saveHistory(){undoStack.push(JSON.stringify(cards));if(undoStack.length>50)undoStack.shift();redoStack=[]}
 function undo(){if(!undoStack.length)return;redoStack.push(JSON.stringify(cards));cards=JSON.parse(undoStack.pop());selectedCard=null;render()}
 function redo(){if(!redoStack.length)return;undoStack.push(JSON.stringify(cards));cards=JSON.parse(redoStack.pop());selectedCard=null;render()}
-function saveBoard(){localStorage.setItem("storyWallCards",JSON.stringify(cards))}
-function loadBoard(){const saved=localStorage.getItem("storyWallCards");if(!saved)return;try{cards=JSON.parse(saved);if(!Array.isArray(cards))cards=[];cards.forEach(c=>{delete c.video;delete c.videoName});if(cards.length)nextId=Math.max(...cards.map(c=>Number(c.id)||0))+1}catch{cards=[]}}
+
+const BOARD_DB_NAME="story-wall-storage",BOARD_STORE_NAME="boards",BOARD_RECORD_KEY="current-board";
+let pendingBoardSave=null,boardSaveTimer=null,legacyStorageUnavailable=false,boardDatabaseLoadPending=true;
+
+function cleanLoadedCards(saved){
+  cards=Array.isArray(saved)?saved:[];
+  cards.forEach(c=>{delete c.video;delete c.videoName});
+  if(cards.length)nextId=Math.max(...cards.map(c=>Number(c.id)||0))+1;
+}
+function openBoardDatabase(){
+  return new Promise((resolve,reject)=>{
+    if(!window.indexedDB){reject(new Error("IndexedDB is unavailable"));return}
+    const request=indexedDB.open(BOARD_DB_NAME,1);
+    request.onupgradeneeded=()=>request.result.createObjectStore(BOARD_STORE_NAME,{keyPath:"key"});
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+  });
+}
+function writeBoardToDatabase(snapshot){
+  return openBoardDatabase().then(db=>new Promise((resolve,reject)=>{
+    const transaction=db.transaction(BOARD_STORE_NAME,"readwrite");
+    transaction.objectStore(BOARD_STORE_NAME).put({key:BOARD_RECORD_KEY,cards:snapshot,savedAt:Date.now()});
+    transaction.oncomplete=()=>{db.close();resolve()};
+    transaction.onerror=()=>{db.close();reject(transaction.error)};
+    transaction.onabort=()=>{db.close();reject(transaction.error)};
+  }));
+}
+function saveBoard(immediately=false){
+  if(boardDatabaseLoadPending)return;
+  const snapshot=cards.map(c=>({...c}));
+  // Keep the lightweight legacy copy when it fits, but never let its quota
+  // limit prevent large image boards from loading or saving.
+  if(!legacyStorageUnavailable){
+    try{localStorage.setItem("storyWallCards",JSON.stringify(snapshot))}catch(error){legacyStorageUnavailable=true;console.info("Large board will be stored in IndexedDB instead.",error)}
+  }
+  pendingBoardSave=snapshot;
+  clearTimeout(boardSaveTimer);
+  const write=()=>{const queued=pendingBoardSave;pendingBoardSave=null;writeBoardToDatabase(queued).catch(error=>console.warn("Could not save board database.",error))};
+  if(immediately)write();else boardSaveTimer=setTimeout(write,300);
+}
+function loadBoard(){
+  const saved=localStorage.getItem("storyWallCards");
+  if(!saved)return;
+  try{cleanLoadedCards(JSON.parse(saved))}catch{cards=[]}
+}
+async function loadBoardFromDatabase(){
+  let record;
+  try{
+    const db=await openBoardDatabase();
+    record=await new Promise((resolve,reject)=>{
+      const request=db.transaction(BOARD_STORE_NAME,"readonly").objectStore(BOARD_STORE_NAME).get(BOARD_RECORD_KEY);
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+    db.close();
+  }catch(error){console.info("No saved IndexedDB board found.",error)}
+  boardDatabaseLoadPending=false;
+  if(record&&Array.isArray(record.cards)){cleanLoadedCards(record.cards);render()}else saveBoard(true);
+}
 function escapeHTML(v){return String(v||"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#039;")}
 
 function descriptionEditorText(editor){
@@ -733,6 +790,7 @@ function importBoard(){
 
         selectedCard=null;
         render();
+        saveBoard(true);
 
       }catch(error){
         console.error(error);
@@ -757,7 +815,7 @@ function importBoard(){
 document.getElementById("saveBoard").addEventListener("click",downloadBoard);
 document.getElementById("loadBoard").addEventListener("click",importBoard);
 
-loadBoard();render();
+loadBoard();render();loadBoardFromDatabase();
 </script>
 </body>
 </html>
