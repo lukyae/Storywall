@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>The Wall between me and I</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#151515;color:#f5f5f5}
@@ -56,7 +57,7 @@ button.primary{background:#f2f2f2;color:#111;border-color:#f2f2f2;font-weight:60
   <div class="logo">🎬 The Wall between me and I</div>
   <div class="toolbar-group">
     <button id="addCard" class="primary">＋ Scene</button>
-    
+    <button id="addImage">＋ Image</button>
   </div>
   <div class="toolbar-group">
     <button id="undo">↶</button>
@@ -68,6 +69,7 @@ button.primary{background:#f2f2f2;color:#111;border-color:#f2f2f2;font-weight:60
     <span id="zoomLabel">100%</span>
     <button id="zoomIn">＋</button>
   </div>
+  <button id="driveConnect">Google Drive</button><span id="driveStatus" role="status" style="font-size:12px;color:#ccc">未连接云端</span>
   <button id="saveBoard">💾 Save</button><button id="loadBoard">📂 Load</button><button id="clearBoard">Clear</button>
 </div>
 
@@ -179,7 +181,7 @@ let pendingBoardSave=null,boardSaveTimer=null,legacyStorageUnavailable=false,boa
 
 function cleanLoadedCards(saved){
   cards=Array.isArray(saved)?saved:[];
-  cards.forEach(c=>{delete c.video;delete c.videoName});
+  cards.forEach(c=>{if(c.video?.startsWith("blob:")){delete c.video;delete c.videoName}});
   if(cards.length)nextId=Math.max(...cards.map(c=>Number(c.id)||0))+1;
 }
 function openBoardDatabase(){
@@ -212,6 +214,7 @@ function saveBoard(immediately=false){
   clearTimeout(boardSaveTimer);
   const write=()=>{const queued=pendingBoardSave;pendingBoardSave=null;writeBoardToDatabase(queued).catch(error=>console.warn("Could not save board database.",error))};
   if(immediately)write();else boardSaveTimer=setTimeout(write,300);
+  scheduleDriveSave();
 }
 function loadBoard(){
   const saved=localStorage.getItem("storyWallCards");
@@ -273,13 +276,13 @@ function render(){
       </div>
       <div class="card-body">
         ${card.image ? `<img class="card-image" src="${card.image}" alt="Scene reference image">` : ""}
-        ${card.video ? `<video class="card-video" controls preload="metadata"><source src="${card.video}" type="video/mp4"></video>` : ""}
-        <div class="card-title" contenteditable="true" spellcheck="true"
+        ${card.type!=="IMAGE" && card.video ? `<video class="card-video" controls preload="metadata"><source src="${card.video}" type="video/mp4"></video>` : ""}
+        ${card.type!=="IMAGE" ? `<div class="card-title" contenteditable="true" spellcheck="true"
              style="font-size:${Math.max(13,(card.fontSize||16)+1)}px">${escapeHTML(card.title)}</div>
         <div class="card-description" contenteditable="true" spellcheck="true"
-             style="font-size:${Math.max(11,(card.fontSize||16)-2)}px">${escapeHTML(card.description)}</div>
+             style="font-size:${Math.max(11,(card.fontSize||16)-2)}px">${escapeHTML(card.description)}</div>` : ""}
       </div>
-      <div class="card-footer">Double-click text to edit</div>
+      ${card.type!=="IMAGE" ? '<div class="card-footer">Double-click text to edit</div>' : ""}
       <div class="resize-handle resize-right" data-resize="right" title="Drag to resize width"></div>
       <div class="resize-handle resize-corner" data-resize="corner" title="Drag to resize"></div>`;
     world.appendChild(el);
@@ -345,7 +348,7 @@ function setupCardEvents(el,card){
     document.body.style.userSelect="none";
   });
 
-  title.addEventListener("input",()=>{
+  title?.addEventListener("input",()=>{
     card.title=title.textContent;
     saveBoard();
   });
@@ -354,12 +357,12 @@ function setupCardEvents(el,card){
     card.description=descriptionEditorText(description);
     saveBoard();
   };
-  description.addEventListener("input",saveDescription);
+  description?.addEventListener("input",saveDescription);
   // A click outside can redraw the board; save once more as the editor loses focus.
-  description.addEventListener("blur",saveDescription);
+  description?.addEventListener("blur",saveDescription);
 
-  title.addEventListener("pointerdown",e=>e.stopPropagation());
-  description.addEventListener("pointerdown",e=>e.stopPropagation());
+  title?.addEventListener("pointerdown",e=>e.stopPropagation());
+  description?.addEventListener("pointerdown",e=>e.stopPropagation());
 }
 
 function selectCard(id){
@@ -393,6 +396,7 @@ function getCanvasCenter(){return{x:(canvas.clientWidth/2-panX)/zoom,y:(canvas.c
 function getSelectedCard(){return cards.find(c=>c.id===selectedCard)}
 
 addCardButton.addEventListener("click",()=>{const c=getCanvasCenter();createCard(c.x-130,c.y-80)});
+document.getElementById("addImage").addEventListener("click",()=>{const c=getCanvasCenter();createCard(c.x-130,c.y-80,"IMAGE");imageInput.click()});
 
 
 deleteCardButton.addEventListener("click",()=>{
@@ -415,6 +419,9 @@ duplicateCardButton.addEventListener("click",()=>{
 
 function updatePanel(){
   const c=getSelectedCard();
+  const isImage=c?.type==="IMAGE";
+  [numberInput,titleInput,typeInput,descriptionInput,fontInput,fontSizeInput].forEach(input=>input.closest(".field").hidden=isImage);
+  imageInput.accept=isImage?"image/*":"image/*,video/mp4";
   numberInput.value=c?.number??"";
   titleInput.value=c?.title||"";typeInput.value=c?.type||"SCENE";descriptionInput.value=c?.description||"";
   fontInput.value=c?.font||"Inter, system-ui, sans-serif";
@@ -439,9 +446,13 @@ descriptionInput.addEventListener("input",()=>{const c=getSelectedCard();if(c){c
 imageInput.addEventListener("change",()=>{
   const c=getSelectedCard(),file=imageInput.files?.[0];
   if(!c||!file)return;
+  if(c.type==="IMAGE"&&!file.type.startsWith("image/")){alert("Please choose an image file.");imageInput.value="";return}
   if(file.type==="video/mp4"){
-    if(c.video?.startsWith("blob:"))URL.revokeObjectURL(c.video);
-    saveHistory();delete c.image;c.video=URL.createObjectURL(file);c.videoName=file.name;render();return;
+    const reader=new FileReader();
+    imageStatus.textContent="正在读取视频…";
+    reader.onload=()=>{if(!cards.includes(c))return;saveHistory();delete c.image;c.video=reader.result;c.videoName=file.name;render()};
+    reader.onerror=()=>alert("无法读取视频，请重试。");
+    reader.readAsDataURL(file);return;
   }
   if(!file.type.startsWith("image/")){alert("Please choose an image or MP4 video file.");imageInput.value="";return}
   const reader=new FileReader();
@@ -496,6 +507,7 @@ document.addEventListener("pointerup",()=>{
     undoStack.push(dragStartSnapshot);
     if(undoStack.length>50)undoStack.shift();
     redoStack=[];
+    saveBoard();
   }
 
   draggingCards=[];
@@ -683,13 +695,13 @@ document.addEventListener("pointercancel",finishPanning);
 window.addEventListener("blur",finishPanning);
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();const old=zoom,r=canvas.getBoundingClientRect(),cx=e.clientX-r.left,cy=e.clientY-r.top;
-  const wx=(cx-panX)/old,wy=(cy-panY)/old;zoom=Math.max(.35,Math.min(2.5,zoom*(e.deltaY<0?1.1:.9)));
+  const wx=(cx-panX)/old,wy=(cy-panY)/old;zoom=Math.max(.2,Math.min(2.5,zoom*(e.deltaY<0?1.1:.9)));
   panX=cx-wx*zoom;panY=cy-wy*zoom;updateWorldTransform();
 },{passive:false});
 
 function updateWorldTransform(){world.style.transform=`translate(${panX}px,${panY}px) scale(${zoom})`;zoomLabel.textContent=`${Math.round(zoom*100)}%`}
 document.getElementById("zoomIn").addEventListener("click",()=>{zoom=Math.min(2.5,zoom*1.15);updateWorldTransform()});
-document.getElementById("zoomOut").addEventListener("click",()=>{zoom=Math.max(.35,zoom/1.15);updateWorldTransform()});
+document.getElementById("zoomOut").addEventListener("click",()=>{zoom=Math.max(.2,zoom/1.15);updateWorldTransform()});
 
 canvas.addEventListener("dblclick",e=>{if(e.target.closest(".card"))return;const r=canvas.getBoundingClientRect();createCard((e.clientX-r.left-panX)/zoom-130,(e.clientY-r.top-panY)/zoom-80)});
 
@@ -781,6 +793,8 @@ function importBoard(){
             width:Math.max(180,Number(c.width)||260),
             height:Math.max(220,Number(c.height)||220),
             image:typeof c.image==="string"&&c.image.startsWith("data:image/")?c.image:""
+            ,video:typeof c.video==="string"&&c.video.startsWith("data:video/mp4;")?c.video:""
+            ,videoName:String(c.videoName||"")
           };
         });
 
@@ -814,6 +828,95 @@ function importBoard(){
 
 document.getElementById("saveBoard").addEventListener("click",downloadBoard);
 document.getElementById("loadBoard").addEventListener("click",importBoard);
+
+// Google Drive stores one private board in the application's Drive data folder.
+const DRIVE_CLIENT_ID="4578458885-ktludj4o7adeccr048kcouf7sqivu4pv.apps.googleusercontent.com";
+const DRIVE_SCOPE="https://www.googleapis.com/auth/drive.appdata";
+const DRIVE_NAME="story-wall-board.json";
+const driveStatus=document.getElementById("driveStatus"),driveButton=document.getElementById("driveConnect");
+let driveToken=null,driveFileId=null,driveModified=null,driveReady=false,driveBusy=false,driveTimer=null,driveLastSaved=null,driveGeneration=0,driveExpires=0;
+function driveMessage(message){driveStatus.textContent=message;driveStatus.title=message}
+function driveSnapshot(){return JSON.stringify({app:"The Wall between me and I",version:2,cards})}
+async function driveRequest(url,options={}){
+  if(!driveToken||Date.now()>=driveExpires)throw new Error("登录已过期，请重新连接 Google Drive。");
+  const headers=new Headers(options.headers||{});headers.set("Authorization",`Bearer ${driveToken}`);
+  const response=await fetch(url,{...options,headers});
+  if(response.status===401){driveToken=null;driveReady=false;throw new Error("登录已过期，请重新连接 Google Drive。")}
+  if(!response.ok)throw new Error(`Google Drive 错误 (${response.status})`);
+  return response;
+}
+async function driveMetadata(){
+  return (await driveRequest(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?fields=id,modifiedTime`)).json();
+}
+function scheduleDriveSave(){
+  if(!driveReady)return;
+  driveGeneration++;
+  clearTimeout(driveTimer);
+  driveMessage("等待保存…");
+  driveTimer=setTimeout(flushDriveSave,2000);
+}
+async function flushDriveSave(){
+  if(!driveReady||driveBusy)return;
+  if(cards.some(c=>c.video?.startsWith("blob:"))){driveReady=false;driveMessage("旧视频无法自动保存，请重新添加视频后重新连接。");return}
+  const snapshot=driveSnapshot(),generation=driveGeneration;
+  if(snapshot===driveLastSaved){driveMessage("已保存到 Google Drive");return}
+  driveBusy=true;driveMessage("正在保存到 Google Drive…");
+  try{
+    if(driveFileId){
+      const current=await driveMetadata();
+      if(driveModified&&current.modifiedTime!==driveModified){driveReady=false;throw new Error("云端文件已在其他地方更改。为避免覆盖，自动保存已暂停。请先下载当前备份，再重新连接并选择云端版本。")}
+    }
+    const uploadUrl=driveFileId
+      ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(driveFileId)}?uploadType=resumable&fields=id,modifiedTime`
+      : "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,modifiedTime";
+    const metadata=driveFileId?{}:{name:DRIVE_NAME,parents:["appDataFolder"],mimeType:"application/json"};
+    const session=await driveRequest(uploadUrl,{method:driveFileId?"PATCH":"POST",headers:{"Content-Type":"application/json","X-Upload-Content-Type":"application/json"},body:JSON.stringify(metadata)});
+    const location=session.headers.get("Location");
+    if(!location)throw new Error("无法启动上传，请重新连接后重试。");
+    const uploaded=await driveRequest(location,{method:"PUT",headers:{"Content-Type":"application/json"},body:new Blob([snapshot],{type:"application/json"})});
+    const result=await uploaded.json();
+    driveFileId=result.id||driveFileId;
+    driveModified=result.modifiedTime||(await driveMetadata()).modifiedTime;
+    driveLastSaved=snapshot;
+    driveMessage("已保存到 Google Drive");
+  }catch(error){console.error(error);driveMessage(`保存失败：${error.message}`);driveReady=false}
+  finally{driveBusy=false;if(driveReady&&generation!==driveGeneration){clearTimeout(driveTimer);driveTimer=setTimeout(flushDriveSave,1000)}}
+}
+async function connectDrive(token){
+  driveReady=false;driveToken=token.access_token;driveExpires=Date.now()+(Number(token.expires_in)||3600)*1000-30000;
+  driveMessage("正在检查云端文件…");
+  try{
+    const query=encodeURIComponent(`name = '${DRIVE_NAME}' and trashed = false`);
+    const listing=await (await driveRequest(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id,name,modifiedTime)&pageSize=100`)).json();
+    if(listing.files.length>1)throw new Error("发现多个云端保存文件；为保护内容，自动连接已停止。");
+    const file=listing.files[0];
+    if(file){
+      const remote=await (await driveRequest(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`)).json();
+      if(!Array.isArray(remote.cards))throw new Error("云端文件无法读取；本地内容未被替换。");
+      if(!confirm(`找到云端故事墙（${remote.cards.length} 张卡片）。点击“确定”载入云端版本；点击“取消”保留当前内容并暂不连接。建议先下载当前备份。`)){driveToken=null;driveMessage("未连接：保留当前内容");return}
+      driveFileId=file.id;driveModified=file.modifiedTime;
+      cleanLoadedCards(remote.cards);selectedCard=null;selectedCards=new Set();render();
+      driveLastSaved=driveSnapshot();
+    }else{
+      if(!confirm("Google Drive 中还没有故事墙。是否将当前故事墙保存到你的 Google Drive？")){driveToken=null;driveMessage("未连接：尚未上传");return}
+      driveFileId=null;driveModified=null;driveLastSaved=null;
+    }
+    driveReady=true;driveButton.textContent="重新连接 Drive";
+    if(file)driveMessage("已连接 Google Drive");else scheduleDriveSave();
+  }catch(error){console.error(error);driveToken=null;driveMessage(`连接失败：${error.message}`)}
+}
+driveButton.addEventListener("click",()=>{
+  if(location.protocol!=="https:"){alert("请在 GitHub 网站的 https 地址上使用 Google Drive 登录。本地文件仍可使用下载和导入。");return}
+  if(!window.google?.accounts?.oauth2){alert("Google 登录尚未加载，请检查网络后重试。");return}
+  if(boardDatabaseLoadPending||driveBusy){alert("请等待当前操作完成。");return}
+  google.accounts.oauth2.initTokenClient({client_id:DRIVE_CLIENT_ID,scope:DRIVE_SCOPE,callback:response=>{
+    if(response.error){driveMessage("Google 登录未完成");return}
+    connectDrive(response);
+  },error_callback:()=>driveMessage("Google 登录未完成")}).requestAccessToken();
+});
+window.addEventListener("beforeunload",e=>{
+  if(driveToken&&(driveBusy||(driveReady&&driveSnapshot()!==driveLastSaved))){e.preventDefault();e.returnValue=""}
+});
 
 loadBoard();render();loadBoardFromDatabase();
 </script>
