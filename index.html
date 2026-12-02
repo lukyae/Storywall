@@ -237,6 +237,14 @@ async function loadBoardFromDatabase(){
 }
 function escapeHTML(v){return String(v||"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#039;")}
 
+// Only embedded image and MP4 data can be displayed from saved card data.
+// Escape the value separately because it is placed in an HTML attribute.
+function safeMediaURL(value,kind){
+  if(typeof value!=="string")return "";
+  const allowed=kind==="image"? /^data:image\/[a-z0-9.+-]+;base64,/i : /^data:video\/mp4;base64,/i;
+  return allowed.test(value)?escapeHTML(value):"";
+}
+
 function descriptionEditorText(editor){
   // Browsers turn Enter into <div> and <br> elements. Reading innerText directly
   // counts an empty <div><br></div> twice, which creates a phantom blank row.
@@ -260,6 +268,8 @@ function render(){
   updateWorldTransform();
   emptyState.style.display=cards.length?"none":"block";
   for(const card of cards){
+    const imageURL=safeMediaURL(card.image,"image");
+    const videoURL=safeMediaURL(card.video,"video");
     const el=document.createElement("div");
     el.className=`card ${card.color}${selectedCards.has(card.id)?" selected":""}`;
     el.dataset.id=card.id;
@@ -270,13 +280,13 @@ function render(){
     el.style.setProperty("--card-font-size",`${card.fontSize||16}px`);
     el.innerHTML=`
       <div class="card-header">
-        <span class="card-number">${card.number||""}</span>
+        <span class="card-number">${escapeHTML(card.number)}</span>
         <span class="card-type">${escapeHTML(card.type)}</span>
         <button class="card-menu" type="button" title="Select card">•••</button>
       </div>
       <div class="card-body">
-        ${card.image ? `<img class="card-image" src="${card.image}" alt="Scene reference image">` : ""}
-        ${card.type!=="IMAGE" && card.video ? `<video class="card-video" controls preload="metadata"><source src="${card.video}" type="video/mp4"></video>` : ""}
+        ${imageURL ? `<img class="card-image" src="${imageURL}" alt="Scene reference image">` : ""}
+        ${card.type!=="IMAGE" && videoURL ? `<video class="card-video" controls preload="metadata"><source src="${videoURL}" type="video/mp4"></video>` : ""}
         ${card.type!=="IMAGE" ? `<div class="card-title" contenteditable="true" spellcheck="true"
              style="font-size:${Math.max(13,(card.fontSize||16)+1)}px">${escapeHTML(card.title)}</div>
         <div class="card-description" contenteditable="true" spellcheck="true"
